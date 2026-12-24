@@ -1,4 +1,3 @@
-
 const express = require("express");
 const http = require("http");
 const { Server } = require("socket.io");
@@ -23,7 +22,7 @@ const pool = new Pool({
 });
 
 app.set("trust proxy", 1);
-app.use(express.json());
+app.use(express.json({ limit: "20kb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 app.use("/api", rateLimit({
@@ -43,6 +42,11 @@ async function initializeDatabase() {
   `);
 
   await pool.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS role VARCHAR(16) NOT NULL DEFAULT 'user'
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS messages (
       id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
       user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
@@ -52,18 +56,44 @@ async function initializeDatabase() {
     )
   `);
 
+  const adminPassword = process.env.ADMIN_PASSWORD;
+
+  if (adminPassword) {
+    if (adminPassword.length < 12) {
+      throw new Error("ADMIN_PASSWORD должен содержать минимум 12 символов");
+    }
+
+    const passwordHash = await bcrypt.hash(adminPassword, 12);
+
+    await pool.query(`
+      INSERT INTO users (username, password_hash, display_name, role)
+      VALUES ('admin', $1, 'Администратор', 'admin')
+      ON CONFLICT (username)
+      DO UPDATE SET
+        password_hash = EXCLUDED.password_hash,
+        role = 'admin',
+        display_name = 'Администратор'
+    `, [passwordHash]);
+
+    console.log("Admin account configured");
+  }
+
   console.log("Database initialized");
 }
 
 function createToken(user) {
   return jwt.sign(
-    { id: user.id, username: user.username },
+    {
+      id: user.id,
+      username: user.username
+    },
     JWT_SECRET,
     { expiresIn: "7d" }
   );
 }
 
-function authenticate(req, res, next) {
+// Проверка токена и актуальной роли из базы данных
+async function authenticate(req, res, next) {
   const header = req.headers.authorization;
 
   if (!header || !header.startsWith("Bearer ")) {
@@ -73,24 +103,67 @@ function authenticate(req, res, next) {
   }
 
   try {
-    req.user = jwt.verify(header.slice(7), JWT_SECRET);
+    const payload = jwt.verify(header.slice(7), JWT_SECRET);
+
+    const result = await pool.query(
+      `SELECT id, username, display_name, role
+       FROM users
+       WHERE id = $1`,
+      [payload.id]
+    );
+
+    if (!result.rows.length) {
+      return res.status(401).json({
+        error: "Аккаунт не найден"
+      });
+    }
+
+    req.user = result.rows[0];
     next();
-  } catch {
-    return res.status(401).json({
-      error: "Недействительный токен"
+  } catch (error) {
+    if (error.name === "JsonWebTokenError" ||
+        error.name === "TokenExpiredError") {
+      return res.status(401).json({
+        error: "Недействительный или просроченный токен"
+      });
+    }
+
+    console.error("Authentication error:", error);
+
+    return res.status(500).json({
+      error: "Ошибка авторизации"
     });
   }
+}
+
+function requireAdmin(req, res, next) {
+  if (req.user.role !== "admin") {
+    return res.status(403).json({
+      error: "Недостаточно прав"
+    });
+  }
+
+  next();
 }
 
 // Регистрация
 app.post("/api/register", async (req, res) => {
   try {
-    const username = String(req.body.username || "").trim();
+    const username = String(req.body.username || "")
+      .trim()
+      .toLowerCase();
+
     const password = String(req.body.password || "");
 
     if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) {
       return res.status(400).json({
         error: "Имя: 3–24 символа, только буквы, цифры и _"
+      });
+    }
+
+    if (username === "admin") {
+      return res.status(400).json({
+        error: "Это имя пользователя зарезервировано"
       });
     }
 
@@ -103,9 +176,9 @@ app.post("/api/register", async (req, res) => {
     const hash = await bcrypt.hash(password, 12);
 
     const result = await pool.query(
-      `INSERT INTO users (username, password_hash)
-       VALUES ($1, $2)
-       RETURNING id, username`,
+      `INSERT INTO users (username, password_hash, role)
+       VALUES ($1, $2, 'user')
+       RETURNING id, username, display_name, role`,
       [username, hash]
     );
 
@@ -113,12 +186,8 @@ app.post("/api/register", async (req, res) => {
 
     return res.status(201).json({
       token: createToken(user),
-      user: {
-        id: user.id,
-        username: user.username
-      }
+      user
     });
-
   } catch (error) {
     if (error.code === "23505") {
       return res.status(409).json({
@@ -137,11 +206,16 @@ app.post("/api/register", async (req, res) => {
 // Вход
 app.post("/api/login", async (req, res) => {
   try {
-    const username = String(req.body.username || "").trim();
+    const username = String(req.body.username || "")
+      .trim()
+      .toLowerCase();
+
     const password = String(req.body.password || "");
 
     const result = await pool.query(
-      "SELECT * FROM users WHERE username = $1",
+      `SELECT id, username, display_name, password_hash, role
+       FROM users
+       WHERE username = $1`,
       [username]
     );
 
@@ -157,10 +231,11 @@ app.post("/api/login", async (req, res) => {
       token: createToken(user),
       user: {
         id: user.id,
-        username: user.username
+        username: user.username,
+        display_name: user.display_name,
+        role: user.role
       }
     });
-
   } catch (error) {
     console.error("Login error:", error);
 
@@ -170,14 +245,14 @@ app.post("/api/login", async (req, res) => {
   }
 });
 
-// Проверка авторизации
+// Текущий пользователь
 app.get("/api/me", authenticate, (req, res) => {
   res.json({
     user: req.user
   });
 });
 
-// Загрузка сообщений
+// История сообщений
 app.get("/api/messages", authenticate, async (req, res) => {
   try {
     const result = await pool.query(`
@@ -188,7 +263,6 @@ app.get("/api/messages", authenticate, async (req, res) => {
     `);
 
     res.json(result.rows.reverse());
-
   } catch (error) {
     console.error("Messages error:", error);
 
@@ -198,8 +272,38 @@ app.get("/api/messages", authenticate, async (req, res) => {
   }
 });
 
-// Авторизация Socket.IO
-io.use((socket, next) => {
+// Админская статистика и список пользователей
+app.get("/api/admin/overview", authenticate, requireAdmin, async (req, res) => {
+  try {
+    const [usersCount, messagesCount, users] = await Promise.all([
+      pool.query("SELECT COUNT(*) FROM users"),
+      pool.query("SELECT COUNT(*) FROM messages"),
+      pool.query(`
+        SELECT id, username, display_name, role, created_at
+        FROM users
+        ORDER BY created_at DESC
+        LIMIT 100
+      `)
+    ]);
+
+    res.json({
+      stats: {
+        users: Number(usersCount.rows[0].count),
+        messages: Number(messagesCount.rows[0].count)
+      },
+      users: users.rows
+    });
+  } catch (error) {
+    console.error("Admin overview error:", error);
+
+    res.status(500).json({
+      error: "Не удалось загрузить статистику"
+    });
+  }
+});
+
+// Socket.IO: проверка токена
+io.use(async (socket, next) => {
   try {
     const token = socket.handshake.auth.token;
 
@@ -207,9 +311,19 @@ io.use((socket, next) => {
       return next(new Error("Требуется авторизация"));
     }
 
-    socket.user = jwt.verify(token, JWT_SECRET);
-    next();
+    const payload = jwt.verify(token, JWT_SECRET);
 
+    const result = await pool.query(
+      "SELECT id, username FROM users WHERE id = $1",
+      [payload.id]
+    );
+
+    if (!result.rows.length) {
+      return next(new Error("Аккаунт не найден"));
+    }
+
+    socket.user = result.rows[0];
+    next();
   } catch {
     next(new Error("Недействительный токен"));
   }
@@ -239,7 +353,6 @@ io.on("connection", (socket) => {
       );
 
       io.emit("new_message", result.rows[0]);
-
     } catch (error) {
       console.error("Message error:", error);
 
@@ -269,11 +382,11 @@ async function start() {
     server.listen(PORT, "0.0.0.0", () => {
       console.log(`Messenger running on port ${PORT}`);
     });
-
   } catch (error) {
     console.error("Startup error:", error);
     process.exit(1);
   }
 }
 
+start();
 start();
