@@ -19,13 +19,22 @@ const messageForm = document.getElementById("messageForm");
 const messageInput = document.getElementById("messageInput");
 const logoutButton = document.getElementById("logout");
 
+const adminPanel = document.getElementById("adminPanel");
+const adminUsers = document.getElementById("adminUsers");
+const adminUsersCount = document.getElementById("adminUsersCount");
+const adminMessagesCount = document.getElementById("adminMessagesCount");
+const adminError = document.getElementById("adminError");
+const refreshAdmin = document.getElementById("refreshAdmin");
+
 let isRegister = false;
 let token = localStorage.getItem("messenger_token");
 let user = null;
 let socket = null;
 
 function showError(element, message) {
-  element.textContent = message;
+  if (element) {
+    element.textContent = message || "";
+  }
 }
 
 function setAuthMode(register) {
@@ -60,15 +69,24 @@ async function api(url, options = {}) {
     }
   });
 
-  const data = await response.json();
+  let data = {};
+
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
 
   if (!response.ok) {
-    throw new Error(data.error || "Произошла ошибка");
+    const error = new Error(data.error || "Произошла ошибка");
+    error.status = response.status;
+    throw error;
   }
 
   return data;
 }
 
+// Вход и регистрация
 authForm.addEventListener("submit", async (event) => {
   event.preventDefault();
 
@@ -92,7 +110,6 @@ authForm.addEventListener("submit", async (event) => {
     user = data.user;
 
     localStorage.setItem("messenger_token", token);
-
     passwordInput.value = "";
 
     await enterChat();
@@ -110,6 +127,7 @@ function formatTime(date) {
   });
 }
 
+// Отображение сообщения
 function renderMessage(message) {
   const welcome = messagesContainer.querySelector(".welcome");
 
@@ -118,7 +136,6 @@ function renderMessage(message) {
   }
 
   const element = document.createElement("div");
-
   element.className = "message";
 
   if (user && message.username === user.username) {
@@ -145,12 +162,13 @@ function renderMessage(message) {
   messagesContainer.scrollTop = messagesContainer.scrollHeight;
 }
 
+// Загрузка истории
 async function loadMessages() {
   const messages = await api("/api/messages");
 
   messagesContainer.innerHTML = "";
 
-  if (messages.length === 0) {
+  if (!messages.length) {
     messagesContainer.innerHTML = `
       <div class="welcome">
         <h3>Добро пожаловать в Messenger!</h3>
@@ -163,26 +181,52 @@ async function loadMessages() {
   messages.forEach(renderMessage);
 }
 
+// Вход в чат
 async function enterChat() {
+  let data;
+
+  // Проверка авторизации отдельно от загрузки сообщений
   try {
-    const data = await api("/api/me");
-
-    user = data.user;
-
-    authSection.classList.add("hidden");
-    chatSection.classList.remove("hidden");
-
-    currentUser.textContent = `Вы вошли как ${user.username}`;
-
-    await loadMessages();
-
-    connectSocket();
+    data = await api("/api/me");
   } catch (error) {
-    logout();
-    showError(authError, "Сессия истекла. Войди снова.");
+    if (error.status === 401) {
+      logout();
+      showError(authError, "Сессия истекла. Войди снова.");
+      return;
+    }
+
+    showError(authError, "Не удалось проверить авторизацию: " + error.message);
+    return;
+  }
+
+  user = data.user;
+
+  authSection.classList.add("hidden");
+  chatSection.classList.remove("hidden");
+
+  currentUser.textContent = `Вы вошли как ${user.username}`;
+
+  // Админ-панель показывается только администратору
+  if (adminPanel) {
+    adminPanel.classList.toggle("hidden", user.role !== "admin");
+  }
+
+  // Ошибка истории больше не вызывает logout
+  try {
+    await loadMessages();
+    showError(chatError, "");
+  } catch (error) {
+    showError(chatError, "Не удалось загрузить сообщения: " + error.message);
+  }
+
+  connectSocket();
+
+  if (user.role === "admin") {
+    loadAdminOverview();
   }
 }
 
+// Подключение чата
 function connectSocket() {
   if (socket) {
     socket.disconnect();
@@ -209,12 +253,15 @@ function connectSocket() {
   });
 }
 
+// Отправка сообщения
 messageForm.addEventListener("submit", (event) => {
   event.preventDefault();
 
   const content = messageInput.value.trim();
 
-  if (!content || !socket || !socket.connected) {
+  if (!content) return;
+
+  if (!socket || !socket.connected) {
     showError(chatError, "Нет подключения к чату");
     return;
   }
@@ -223,9 +270,67 @@ messageForm.addEventListener("submit", (event) => {
 
   messageInput.value = "";
   messageInput.focus();
+
   showError(chatError, "");
 });
 
+// Загрузка админ-панели
+async function loadAdminOverview() {
+  if (!user || user.role !== "admin") return;
+
+  showError(adminError, "Загрузка...");
+
+  try {
+    const data = await api("/api/admin/overview");
+
+    adminUsersCount.textContent = data.stats.users;
+    adminMessagesCount.textContent = data.stats.messages;
+
+    adminUsers.innerHTML = "";
+
+    if (!data.users.length) {
+      adminUsers.textContent = "Пользователей пока нет";
+    } else {
+      data.users.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "admin-user";
+
+        const info = document.createElement("div");
+        info.className = "admin-user-info";
+
+        const name = document.createElement("strong");
+        name.textContent = item.display_name || item.username;
+
+        const username = document.createElement("span");
+        username.textContent = "@" + item.username;
+
+        info.appendChild(name);
+        info.appendChild(username);
+
+        const role = document.createElement("span");
+        role.className = "admin-role";
+        role.textContent = item.role === "admin"
+          ? "Администратор"
+          : "Пользователь";
+
+        row.appendChild(info);
+        row.appendChild(role);
+
+        adminUsers.appendChild(row);
+      });
+    }
+
+    showError(adminError, "");
+  } catch (error) {
+    showError(adminError, error.message);
+  }
+}
+
+if (refreshAdmin) {
+  refreshAdmin.addEventListener("click", loadAdminOverview);
+}
+
+// Выход
 function logout() {
   if (socket) {
     socket.disconnect();
@@ -240,6 +345,10 @@ function logout() {
   chatSection.classList.add("hidden");
   authSection.classList.remove("hidden");
 
+  if (adminPanel) {
+    adminPanel.classList.add("hidden");
+  }
+
   messagesContainer.innerHTML = `
     <div class="welcome">
       <h3>Добро пожаловать в Messenger!</h3>
@@ -247,11 +356,15 @@ function logout() {
     </div>
   `;
 
+  showError(chatError, "");
+  showError(adminError, "");
+
   setAuthMode(false);
 }
 
 logoutButton.addEventListener("click", logout);
 
+// Автоматическая проверка сессии
 async function initialize() {
   if (token) {
     await enterChat();
