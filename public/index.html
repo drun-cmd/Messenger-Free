@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#111827">
+  <title>Messenger</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+  <div class="app">
+    <header class="header">
+      <div class="logo">M</div>
+      <div>
+        <h1>Messenger</h1>
+        <p>Общайся без границ</p>
+      </div>
+      <div class="online">
+        <span></span>
+        Online
+      </div>
+    </header>
+
+    <main>
+      <section id="auth" class="auth">
+        <h2 id="authTitle">Добро пожаловать!</h2>
+        <p class="subtitle">Войди или создай аккаунт</p>
+
+        <form id="authForm">
+          <input
+            id="username"
+            type="text"
+            placeholder="Имя пользователя"
+            minlength="3"
+            maxlength="24"
+            required
+          >
+
+          <input
+            id="password"
+            type="password"
+            placeholder="Пароль"
+            minlength="6"
+            required
+          >
+
+          <button id="authButton" type="submit">Войти</button>
+        </form>
+
+        <p id="authError" class="error"></p>
+
+        <button id="switchAuth" class="switch">
+          Нет аккаунта? Зарегистрироваться
+        </button>
+      </section>
+
+      <section id="chat" class="chat hidden">
+        <div class="chat-top">
+          <div>
+            <h2>Общий чат</h2>
+            <p id="currentUser"></p>
+          </div>
+          <button id="logout" class="logout">Выйти</button>
+        </div>
+
+        <div id="messages" class="messages">
+          <div class="welcome">
+            <h3>Добро пожаловать в Messenger!</h3>
+            <p>Напиши первое сообщение 👋</p>
+          </div>
+        </div>
+
+        <form id="messageForm" class="message-form">
+          <input
+            id="messageInput"
+            type="text"
+            maxlength="2000"
+            placeholder="Написать сообщение..."
+            autocomplete="off"
+            required
+          >
+          <button type="submit">➤</button>
+        </form>
+
+        <p id="chatError" class="error"></p>
+      </section>
+    </main>
+
+    <footer>
+      Messenger © 2026
+    </footer>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
